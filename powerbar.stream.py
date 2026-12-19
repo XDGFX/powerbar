@@ -291,9 +291,13 @@ def sh(*args):
     return subprocess.run(args, capture_output=True, text=True).stdout
 
 def battery():
-    out = sh("ioreg", "-rn", "AppleSmartBattery")
+    # Since macOS 27 the service has child nodes, so its own properties carry a
+    # "|" tree prefix, and the cell temperature exists only nested inside the
+    # pack child's BatteryData — hence -l -d2 and the nested fallback.
+    out = sh("ioreg", "-rn", "AppleSmartBattery", "-l", "-d2")
     def f(k, default=0):
-        m = re.search(r'^\s*"%s" = (\S+)' % k, out, re.M)
+        m = (re.search(r'^[\s|]*"%s" = (\S+)' % k, out, re.M)
+             or re.search(r'"%s"=([^,}\s]+)' % k, out))
         return m.group(1) if m else default
     def n(k):
         try:
@@ -330,8 +334,10 @@ def thermal_limit():
 
 class Macmon:
     """One long-lived `macmon pipe`; read() returns the latest sample dict."""
+    MAX_W = 500                      # beyond any Apple silicon Mac; a glitched sample
+
     def __init__(self):
-        self.proc = None
+        self.proc, self.last = None, None
         if shutil.which("macmon"):
             self.proc = subprocess.Popen(
                 ["macmon", "pipe", "-i", str(SAMPLE_S * 1000)],
@@ -344,19 +350,25 @@ class Macmon:
             self.proc = None
             return None
         d = json.loads(line)
-        t, m = d.get("temp", {}), d.get("memory", {})
-        return dict(
+        # macmon occasionally reports a ~1300 W spike from a counter glitch;
+        # repeat the previous sample rather than wreck the chart's scale.
+        if not 0 <= d["sys_power"] <= self.MAX_W or not 0 <= d["cpu_power"] <= self.MAX_W:
+            return self.last
+        t, m, prev = d.get("temp") or {}, d.get("memory") or {}, self.last or {}
+        self.last = dict(
             sys_w=d["sys_power"], pkg_w=d["all_power"], cpu_w=d["cpu_power"],
             gpu_w=d["gpu_power"], ane_w=d["ane_power"], ram_w=d["ram_power"],
             cpu_pct=100 * d["cpu_usage_pct"], e_pct=100 * d["ecpu_active_ratio"],
             p_pct=100 * d["pcpu_active_ratio"], e_mhz=d["ecpu_freq_mhz"],
             p_mhz=d["pcpu_freq_mhz"], gpu_pct=100 * d["gpu_active_ratio"],
-            gpu_mhz=d["gpu_freq_mhz"], cpu_c=t.get("cpu_temp_avg", 0),
-            gpu_c=t.get("gpu_temp_avg", 0),
+            # macmon 0.12 sends a temperature as null when it has no fresh reading
+            gpu_mhz=d["gpu_freq_mhz"], cpu_c=t.get("cpu_temp_avg") or prev.get("cpu_c", 0),
+            gpu_c=t.get("gpu_temp_avg") or prev.get("gpu_c", 0),
             fans=[(f["rpm"], f["max_rpm"]) for f in d.get("fans") or []],
             ram_pct=100 * m.get("ram_usage", 0) / max(m.get("ram_total", 1), 1),
             swap_gb=m.get("swap_usage", 0) / 2**30,
         )
+        return self.last
     def stop(self):
         if self.proc:
             self.proc.terminate()
@@ -385,7 +397,20 @@ def stats(col, hist):
 def eta(mins):
     return "—" if mins in (0, 65535) else f"{mins // 60}h {mins % 60:02d}m"
 
-def render(mm, b, hist, procs, cost):
+def steady(prev, watts):
+    """(smoothed, shown): the menu bar figure, moved only by a 2 W or 15% shift.
+
+    Every change to the menu bar title costs MenuBarAgent ~40 ms to redraw on
+    macOS 27, whereas an unchanged title costs nothing. Smoothing over ~30 s
+    and holding the figure cuts changes by three-quarters on a real hour.
+    """
+    ema, shown = prev or (watts, None)
+    ema += 0.3 * (watts - ema)
+    if shown is None or abs(ema - shown) >= max(2.0, 0.15 * shown):
+        shown = round(ema)
+    return ema, shown
+
+def render(mm, b, hist, procs, cost, bar_w):
     o, art = [], []
     on_ac = b["external"]
 
@@ -402,7 +427,7 @@ def render(mm, b, hist, procs, cost):
     # menu bar: system draw in watts, on mains or on battery alike. The charge
     # percent is already in macOS's own battery item, so it is not repeated here.
     if mm:
-        o.append(f":bolt.fill: {mm['sys_w']:.0f} W | sfsize=12")
+        o.append(f":bolt.fill: {bar_w} W | sfsize=12")
     else:
         o.append(f":battery.50percent: {b['pct']}% | sfsize=12")
     o.append("---")
@@ -484,6 +509,7 @@ def main():
         t = os.times()
         return t.user + t.system + t.children_user + t.children_system
     cpu_before = cpu_used()
+    bar = None
     while True:
         mm = mm_src.read()           # blocks ~SAMPLE_S while macmon samples
         b = battery()
@@ -494,7 +520,9 @@ def main():
         save_history(hist)
         now = cpu_used()
         cost, cpu_before = (now - cpu_before) * 1000, now
-        sys.stdout.write(render(mm, b, hist, procs, cost) + "\n~~~\n")
+        if mm:
+            bar = steady(bar, mm["sys_w"])
+        sys.stdout.write(render(mm, b, hist, procs, cost, bar and bar[1]) + "\n~~~\n")
         sys.stdout.flush()
         if not mm:
             time.sleep(SAMPLE_S)

@@ -24,6 +24,10 @@ fi
 if ! command -v macmon >/dev/null && [ ! -x /opt/homebrew/bin/macmon ]; then
     echo "Installing macmon…"
     brew install macmon
+elif brew outdated --quiet macmon 2>/dev/null | grep -q .; then
+    # macmon 0.8 reads CPU power as 0 W on macOS 27.
+    echo "Upgrading macmon…"
+    brew upgrade macmon
 fi
 
 chmod +x "$SCRIPT_DIR/$PLUGIN"
