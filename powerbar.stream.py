@@ -383,10 +383,15 @@ def load_history():
         return []
 
 def save_history(hist):
+    # A full disk must not kill the plugin: the history is still held in memory
+    # and the next successful save writes all of it.
     tmp = HISTORY + ".tmp"
-    with open(tmp, "w") as fh:
-        fh.writelines("\t".join(f"{x:g}" for x in r) + "\n" for r in hist)
-    os.replace(tmp, HISTORY)
+    try:
+        with open(tmp, "w") as fh:
+            fh.writelines("\t".join(f"{x:g}" for x in r) + "\n" for r in hist)
+        os.replace(tmp, HISTORY)
+    except OSError:
+        pass
 
 def stats(col, hist):
     xs = [r[col] for r in hist]
