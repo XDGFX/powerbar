@@ -9,7 +9,9 @@ Apple silicon only. No root, no sudoers, no kernel extension.
 ## What it shows
 
 - **Menu bar** — live system draw in watts (`⚡ 24 W`), on mains and on
-  battery alike.
+  battery alike. It is smoothed over about 30 s and moves only when that
+  shifts by 2 W or 15%, whichever is larger; the dropdown always shows the
+  exact figure.
 - **Power** — system and package watts, with the package split across CPU,
   GPU, Neural Engine and RAM. Utilisation and clock speed per cluster
   (efficiency and performance cores separately), GPU frequency, RAM and swap
@@ -71,6 +73,16 @@ together cost about a millisecond. Measured on an M4 Pro:
 | PowerBar process + ioreg + ps | ~30–60 ms (0.3–0.6% of one core) |
 | macmon, steady state | not measurable above zero |
 | macmon, one-off at launch | ~0.2 s |
+| SwiftBar, reading the new menu | ~20 ms |
+| MenuBarAgent, redrawing a changed menu bar figure | ~40 ms, only when it changes |
+
+The last row is why the menu bar figure holds still through small swings. On
+macOS 27 the menu bar is drawn by MenuBarAgent, a separate process, and every
+change to a status item's title costs it about 40 ms whatever the text, while
+an unchanged title and a changed dropdown cost it almost nothing. Whole watts
+flip on nearly every sample, so a figure that tracked each one cost more than
+everything else here combined; smoothed and held, it changes on about a fifth
+of them.
 
 At the low clocks an efficiency core idles at, that is on the order of
 milliwatts against a system that draws tens of watts. The sampling interval
