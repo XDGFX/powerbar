@@ -291,9 +291,13 @@ def sh(*args):
     return subprocess.run(args, capture_output=True, text=True).stdout
 
 def battery():
-    out = sh("ioreg", "-rn", "AppleSmartBattery")
+    # Since macOS 27 the service has child nodes, so its own properties carry a
+    # "|" tree prefix, and the cell temperature exists only nested inside the
+    # pack child's BatteryData — hence -l -d2 and the nested fallback.
+    out = sh("ioreg", "-rn", "AppleSmartBattery", "-l", "-d2")
     def f(k, default=0):
-        m = re.search(r'^\s*"%s" = (\S+)' % k, out, re.M)
+        m = (re.search(r'^[\s|]*"%s" = (\S+)' % k, out, re.M)
+             or re.search(r'"%s"=([^,}\s]+)' % k, out))
         return m.group(1) if m else default
     def n(k):
         try:
@@ -330,8 +334,10 @@ def thermal_limit():
 
 class Macmon:
     """One long-lived `macmon pipe`; read() returns the latest sample dict."""
+    MAX_W = 500                      # beyond any Apple silicon Mac; a glitched sample
+
     def __init__(self):
-        self.proc = None
+        self.proc, self.last = None, None
         if shutil.which("macmon"):
             self.proc = subprocess.Popen(
                 ["macmon", "pipe", "-i", str(SAMPLE_S * 1000)],
@@ -344,8 +350,12 @@ class Macmon:
             self.proc = None
             return None
         d = json.loads(line)
+        # macmon occasionally reports a ~1300 W spike from a counter glitch;
+        # repeat the previous sample rather than wreck the chart's scale.
+        if not 0 <= d["sys_power"] <= self.MAX_W or not 0 <= d["cpu_power"] <= self.MAX_W:
+            return self.last
         t, m = d.get("temp", {}), d.get("memory", {})
-        return dict(
+        self.last = dict(
             sys_w=d["sys_power"], pkg_w=d["all_power"], cpu_w=d["cpu_power"],
             gpu_w=d["gpu_power"], ane_w=d["ane_power"], ram_w=d["ram_power"],
             cpu_pct=100 * d["cpu_usage_pct"], e_pct=100 * d["ecpu_active_ratio"],
@@ -357,6 +367,7 @@ class Macmon:
             ram_pct=100 * m.get("ram_usage", 0) / max(m.get("ram_total", 1), 1),
             swap_gb=m.get("swap_usage", 0) / 2**30,
         )
+        return self.last
     def stop(self):
         if self.proc:
             self.proc.terminate()

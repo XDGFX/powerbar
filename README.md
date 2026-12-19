@@ -81,7 +81,7 @@ two-thirds if you want it.
 
 - macOS on Apple silicon with [SwiftBar](https://github.com/swiftbar/SwiftBar)
   (`brew install --cask swiftbar`)
-- [`macmon`](https://github.com/vladkens/macmon) (`brew install macmon`)
+- [`macmon`](https://github.com/vladkens/macmon) 0.12 or later (`brew install macmon`) — 0.8 reads CPU power as 0 W on macOS 27
   for package power, temperatures and fans — it reads IOReport without root.
   Without it the plugin still runs and shows battery data only.
 - `python3` — the one Xcode Command Line Tools or Homebrew provides.
